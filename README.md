@@ -146,3 +146,56 @@ exactly-once execution of external side effects.
 Run the focused stress checks with
 
     go test -race -shuffle=on -count=100 -run '^TestConcurrentEnqueue' ./queue
+
+## Graceful worker shutdown
+
+Run the two shutdown scenarios and focused tests from the module root.
+
+    go run ./cmd/shutdown
+    go test -race -shuffle=on -count=100 -run '^TestWorker' ./queue
+
+The demo first drains one job and leaves the next pending. In the second
+run the deadline cancels the handler. Its claim remains running until
+recovery. After the loop and handler exit, the demo reopens the snapshot,
+rejects the old acknowledgement and completes both jobs.
+
+### Using a worker
+
+    // handle has signature func(context.Context, queue.Job) error.
+    worker, err := q.StartWorker(parent, queue.WorkerOptions{
+        Name: "alpha", TTL: 30*time.Second,
+        PollInterval: 100*time.Millisecond, RetryDelay: time.Second,
+    }, handle)
+    if err != nil { return err }
+
+    // On a shutdown signal, keep parent alive during the grace period.
+    grace, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+    defer cancel()
+    return worker.Shutdown(grace)
+
+Each worker processes one job at a time. Share one Queue across workers
+and call Shutdown concurrently on all of them to close all intake. The
+consumer polls when idle and renews at TTL/3. A handler returns nil on
+success or an error for the normal retry/dead path. It must not call Finish
+or Heartbeat. Wait reports loop errors such as lease loss or storage failure.
+A normally recorded handler failure does not itself stop the loop.
+
+- Shutdown stops intake. Stopping closes at that point. A claim already
+  admitted under the queue lock is in flight. Its handler can finish while
+  renewals continue. Supply a deadline to bound the wait. A background
+  context alone has no time limit.
+- Canceling parent aborts immediately. A canceled or expired Shutdown
+  context also aborts the worker for all callers. The handler gets a
+  cancellation signal. Late results are discarded and the worker stops
+  renewing. RecoverExpired or the next claim handles expiry. A restart
+  consumes the interrupted attempt according to the existing retry budget.
+- Calls waiting on the queue lock check cancellation before mutating state.
+  A write already admitted can still commit. Shutdown can return its context
+  error before that write finishes. Call Wait before transferring ownership.
+  Wait joins the loop and cannot forcibly stop a handler ignoring its context.
+  Ensure all users of the old queue have stopped before reopening the file.
+
+The model is at least once within the retry budget. A late handler can
+still produce external effects. Deduplicate downstream by job ID and enforce
+the fencing token there. Use one process per snapshot. This lifecycle adds
+no inter-process coordination or power-loss guarantees.
