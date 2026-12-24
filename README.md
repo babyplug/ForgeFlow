@@ -131,3 +131,18 @@ One process must own the file. Never open it from a separate viewer.
 Graph validation runs on submission and reopen. Claims scan jobs and
 dependencies under the queue mutex. This is intended for small local graphs.
 There is no distributed lock, automatic timer or exactly-once side effect.
+
+## Concurrent Enqueue contract
+
+For a standalone job, the first successfully committed request reserves its
+ID. Producers sharing one Queue can replay the same ID, payload and
+MaxAttempts concurrently. All matching calls succeed. A different valid
+payload or retry budget returns ErrConflict. Scheduling determines which
+valid request wins. A successful replay does not create another claim,
+refresh a lease or shorten retry backoff. Workflow-owned IDs remain reserved
+for Submit. These guarantees cover one process per file and do not imply
+exactly-once execution of external side effects.
+
+Run the focused stress checks with
+
+    go test -race -shuffle=on -count=100 -run '^TestConcurrentEnqueue' ./queue
