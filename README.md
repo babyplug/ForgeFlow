@@ -28,4 +28,27 @@ A restart treats an interrupted claim as failed. If attempts remain, it becomes 
 
 ## Boundaries
 
-A mutex serializes operations within one Queue. The file backend rewrites the full snapshot with a temporary file, file sync and POSIX rename. It has no cross-process locking, directory sync, pruning or live lease expiry. Use it for small local experiments. Store no secrets in payloads or errors. The snapshot is plaintext.
+A mutex serializes operations within one Queue. The file backend rewrites the full snapshot with a temporary file, file sync and POSIX rename. It has no cross-process locking, directory sync, pruning or background sweeping. Use it for small local experiments. Store no secrets in payloads or errors. The snapshot is plaintext.
+
+## Worker leases
+
+Claim() now leases to "default" for 30 seconds. Use ClaimFor(worker, ttl)
+for explicit ownership. Run the handler outside the lock and call
+Heartbeat(claim, ttl) periodically (for example every ttl/3). It returns
+the persisted deadline and never shortens the lease. Stop work on lost
+ownership. Finish accepts the original claim after renewal.
+
+At the deadline, Heartbeat and Finish return ErrStale even before a sweep.
+Claim and ClaimFor sweep automatically. Call RecoverExpired to sweep an
+idle queue. Jobs only reports committed state. Expired jobs become pending
+at their deadline or dead when out of attempts. Restart immediately fails
+all interrupted claims because the previous process must have stopped.
+
+Token increases per job ID on every claim, including after restart. Have
+downstream storage atomically reject older tokens for that ID and deduplicate
+side effects. Queue fencing cannot interrupt a running handler or undo its
+writes. Workers sharing this queue must be trusted goroutines in one process.
+
+Run the focused recovery checks with
+
+    go test -race -v -run 'Test(Heartbeat|Lease|InvalidLease)' ./queue
