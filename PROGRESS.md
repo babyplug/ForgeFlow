@@ -78,3 +78,13 @@ StartWorker separates intake cancellation from handler cancellation. Shutdown dr
 Go 1.24.4 linux/amd64 passed go test ./... and 47 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with 96.2% queue, 77.8% cmd/shutdown, 69.7% cmd/workflow and 64.6% cmd/recovery statement coverage. cmd/demo has no tests. All ten focused tests passed go test -race -count=100 -shuffle=on -run '^TestWorker' ./queue. go vet ./... passed. The shutdown demo drained the first job without taking the next, then demonstrated timeout, token 2 after restart, stale acknowledgement rejection and two completed jobs.
 
 Tests use channel barriers, controlled ticks and queue time to cover idle stop, claim races, draining four workers, workflow gating, retries, late success, lease loss, restart and abort during heartbeat or Finish. The runnable demo uses a real timeout. A timed-out caller must account for already-admitted I/O and handlers that ignore cancellation. Wait joins only the consumer loop. External effects can repeat. Retain one process per snapshot.
+
+## F04 · Workflow blocked reasons · 24 Dec 2026
+
+Parent [PR #7](https://github.com/babyplug/ForgeFlow/pull/7) at d3b3afa9af73fe95585201ecf829cc9053900cfc.
+
+The existing dashboard already supplied BlockedBy and FailedAncestor. Only the terminal renderer and its tests changed. UNFINISHED lists sorted direct prerequisite IDs. The status reads "blocked (waiting)" while work can still succeed, including during retry. It reads "blocked (upstream failure)" after a terminal failure. FAILURE SOURCE may name an indirect ancestor. The display omits payloads and handler error text. Queue phases, scheduling, retry budgets and persistence are unchanged.
+
+TestDiamondDashboard compares the rendered D row with actual claims for A → B,C → D. It checks reverse input order, B completed while C runs, C retry and exhaustion, successful release of D, and hidden payloads. TestRenderTransitiveFailure checks indirect failure and stable sorting without mutating the input. The CLI shows point-in-time snapshots and one failure source per row.
+
+Go 1.24.4 linux/amd64 passed go test ./... and 49 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with statement coverage of 76.2% cmd/workflow, 96.2% queue, 77.8% cmd/shutdown and 64.6% cmd/recovery. cmd/demo has no tests. go test -race -shuffle=on -count=100 ./cmd/workflow and go vet ./... passed. Both go run ./cmd/workflow and go run ./cmd/workflow -fail passed. The latter showed notify waiting on publish, then blocked by the terminal checks failure.
