@@ -81,3 +81,53 @@ Live contention tests use goroutines sharing one Queue and a fake clock.
 The restart test uses sequential process ownership. Neither scenario tests
 concurrent file owners, power loss, distributed durability or exactly-once
 external effects. An interrupted handler can already have written downstream.
+
+## Workflow terminal dashboard
+
+From the module root, run the successful release and then the failure case.
+
+    go run ./cmd/workflow
+    go run ./cmd/workflow -fail
+
+Both use a fresh in-memory queue with a synchronous demo worker. Build
+unlocks checks and package. Publish waits for both, then unlocks notify.
+With -fail, checks exhausts two attempts. Package completes independently.
+Publish and notify remain blocked with checks as their failure source.
+The terminal prints snapshots on submission, each claim and at the end.
+For live inspection call Dashboard on the worker's own Queue.
+
+### Submit a graph
+
+    err := q.Submit("release-42", []queue.Step{
+        {Request: queue.Request{ID: "42/build", MaxAttempts: 2}},
+        {Request: queue.Request{ID: "42/test", MaxAttempts: 2},
+            DependsOn: []string{"42/build"}},
+    })
+
+Check err before running the existing ClaimFor, Heartbeat and Finish loop.
+Submit validates the entire graph before one atomic save. IDs are globally
+reserved. Workflow names identify immutable runs. Repeating a submission
+with identical steps in declaration order is safe even after completion.
+Parent order is ignored. Changed definitions and ID reuse return ErrConflict.
+Missing or cross-workflow references, duplicate nodes or edges, empty graphs
+and cycles return errors matching ErrWorkflow. Forward references are valid.
+
+### Reading status
+
+Dashboard returns detached rows in insertion order. Jobs still exposes
+raw queue states. Pending jobs appear as blocked while any parent is
+unfinished, delayed until retry time, then ready. A running job appears
+expired at its deadline until a claim or RecoverExpired sweeps it.
+Done maps to completed and dead to failed. BlockedBy lists direct unfinished
+parents. FailedAncestor names one terminal failure, including the failed job
+itself. For multiple failures the first affected parent in sorted ID order
+wins at each step. A permanent block consumes no attempts. Independent
+branches can finish. ErrEmpty alone does not imply workflow success.
+
+The snapshot stays a JSON array until the first workflow is submitted.
+Then one JSON object contains Jobs and Workflows together. This version
+reads legacy arrays. Earlier binaries cannot read workflow snapshots.
+One process must own the file. Never open it from a separate viewer.
+Graph validation runs on submission and reopen. Claims scan jobs and
+dependencies under the queue mutex. This is intended for small local graphs.
+There is no distributed lock, automatic timer or exactly-once side effect.
