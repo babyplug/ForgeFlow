@@ -14,6 +14,11 @@ type WorkerOptions struct {
 	TTL, PollInterval, RetryDelay time.Duration
 }
 
+type workerSettings struct {
+	WorkerOptions
+	backoff *FullJitter
+}
+
 // Worker owns all heartbeats and acknowledgements for its handler.
 type Worker struct {
 	stopping <-chan struct{}
@@ -38,6 +43,10 @@ func (q *Queue) StartWorker(parent context.Context, opt WorkerOptions, handle fu
 }
 
 func (q *Queue) startWorker(parent context.Context, opt WorkerOptions, handle func(context.Context, Job) error, tick tickSource) (*Worker, error) {
+	return q.launch(parent, workerSettings{WorkerOptions: opt}, handle, tick)
+}
+
+func (q *Queue) launch(parent context.Context, opt workerSettings, handle func(context.Context, Job) error, tick tickSource) (*Worker, error) {
 	if opt.Name == "" || !utf8.ValidString(opt.Name) || opt.TTL < 3*time.Nanosecond {
 		return nil, ErrLease
 	}
@@ -81,7 +90,7 @@ func (w *Worker) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (q *Queue) consume(intake, active context.Context, opt WorkerOptions, handle func(context.Context, Job) error, tick tickSource) error {
+func (q *Queue) consume(intake, active context.Context, opt workerSettings, handle func(context.Context, Job) error, tick tickSource) error {
 	for intake.Err() == nil {
 		job, err := q.claimFor(intake, opt.Name, opt.TTL)
 		if err == ErrEmpty {
@@ -108,7 +117,7 @@ func (q *Queue) consume(intake, active context.Context, opt WorkerOptions, handl
 	return context.Cause(active)
 }
 
-func (q *Queue) execute(active context.Context, opt WorkerOptions, job Job, handle func(context.Context, Job) error, tick tickSource) error {
+func (q *Queue) execute(active context.Context, opt workerSettings, job Job, handle func(context.Context, Job) error, tick tickSource) error {
 	if err := context.Cause(active); err != nil {
 		return err
 	}
@@ -129,7 +138,19 @@ func (q *Queue) execute(active context.Context, opt WorkerOptions, job Job, hand
 				return err
 			}
 		case cause := <-result:
-			return q.finish(active, job, cause, opt.RetryDelay)
+			delay := opt.RetryDelay
+			if opt.backoff != nil && cause != nil && job.Attempt < job.MaxAttempts {
+				if err := context.Cause(active); err != nil {
+					return err
+				}
+				// Draw outside the queue lock. finish rechecks cancellation and fencing.
+				var err error
+				delay, err = opt.backoff.Delay(job.Attempt)
+				if err != nil {
+					return err
+				}
+			}
+			return q.finish(active, job, cause, delay)
 		}
 	}
 }
