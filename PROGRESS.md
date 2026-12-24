@@ -27,3 +27,15 @@ Based on [PR #2](https://github.com/babyplug/ForgeFlow/pull/2) at 6425139f95e5c9
 Go 1.24.4 linux/amd64 passed 20 top-level tests (19 queue and one recovery), go test ./..., go test -race -count=10 -cover ./..., go vet ./..., and both demos. Statement coverage was 98.1% for queue and 64.6% for cmd/recovery. The original cmd/demo has no automated tests. Both TestMixed cases passed 50 additional shuffled race runs.
 
 Run go run ./cmd/recovery from the module root. See README.md for commands and expected output. One process owns each snapshot at a time. No shared-file multi-process safety, power-loss guarantee or distributed durability was tested. The demo simulates abrupt exit with os.Exit. Handler cancellation remains outside this test milestone.
+
+## Workflow dependencies and terminal dashboard · 24 Dec 2026
+
+Parent [PR #3](https://github.com/babyplug/ForgeFlow/pull/3) at 86ba15800fecc092ef6da8d999a11f86dafdc574.
+
+Submit validates missing references, duplicate edges and cycles before publishing jobs and dependencies together. Claims require every parent to be done. Dashboard derives waits and transitive failures from the same locked state. Existing lease, fencing and retry operations remain in use.
+
+Run go run ./cmd/workflow for five completions or go run ./cmd/workflow -fail for two completions, one exhausted job and two blocked descendants. See README.md for the API and snapshot migration.
+
+Go 1.24.4 linux/amd64 passed go test ./... and 30 top-level tests in a fresh run, up from 20. go test -race -cover -count=10 ./... passed with 97.3% queue, 69.7% cmd/workflow and 64.6% cmd/recovery statement coverage. cmd/demo has no automated tests. go test -race -count=50 -shuffle=on -run TestConcurrentJoin ./queue and go vet ./... passed. Both workflow modes, the retry demo and the subprocess recovery demo passed.
+
+Tests include reverse declaration order, concurrent submission and join, failure propagation, write rollback, corrupt graph rejection, restart during backoff and lease expiry with fencing. The terminal demo prints snapshots of an in-memory run. File-backed workflows require exclusive process ownership and the new reader. No shared-file concurrency or distributed durability claim.
