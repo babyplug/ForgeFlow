@@ -49,3 +49,22 @@ Thirty-two producers wait at a common gate without sleeps. All identical request
 Go 1.24.4 linux/amd64 passed go test ./... and 32 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with statement coverage of 97.3% queue, 69.7% cmd/workflow and 64.6% cmd/recovery. cmd/demo has no tests. go test -race -shuffle=on -count=100 -run '^TestConcurrentEnqueue' ./queue and go vet ./... passed.
 
 One Queue owns the file at a time. Reopen checks committed state, not power-loss durability or concurrent process access.
+
+## F02 · Snapshot backward compatibility · 24 Dec 2026
+
+Parent [PR #5](https://github.com/babyplug/ForgeFlow/pull/5) at a62ddaa4ba3b3da9e5d85d7c55a4ea2f04cd3d61. queue/compat_test.go embeds the actual JSON output of three historical writers run with a fixed UTC clock at Unix second 1000. Temporary files were compared byte for byte with the embedded fixtures. Tests write only under t.TempDir().
+
+| Writer | Shape | Behavior on read |
+| --- | --- | --- |
+| PR #1, 6587d0c | Job array without lease fields | Absent worker, token and deadline default to empty, zero and zero time. Pending and terminal jobs retain their state. Interrupted work returns to pending or dead according to the original attempt budget. The next claim uses the incremented attempt as its token. |
+| PR #2, 6425139 and unchanged PR #3 writer | Job array with lease metadata | Restart clears interrupted ownership and retains the attempt and token. Reclaim advances the token even for the same worker. |
+| PR #4, a6d9f43 and unchanged PR #5 writer | Object containing Jobs and Workflows | Restore dependencies and completed parents. Block children until recovered parents succeed. |
+
+A second open without further work leaves recovered bytes unchanged. The first successful workflow submission upgrades the array to the object format while preserving unrelated jobs. There is no version field. Older readers need not understand newer snapshots. Do not downgrade a workflow file or use a pre-lease writer on lease data.
+
+Before the fix, TestSnapshotCompatRejectWithoutRewrite reproduced four destructive reads on PR #5. The JSON decoder ignored a future Version, an unknown lease field and an unknown dependency rule, and replaced malformed UTF-8. Recovery then rewrote the file. Both supported shapes now reject unknown struct fields and invalid UTF-8 before recovery. Truncated and trailing documents remain rejected. The tests check unchanged input bytes in all six cases. This is not a checksum or a general corruption detector. The writer, schema, API and atomic rename path are unchanged. One process must exclusively own the snapshot.
+
+Go 1.24.4 linux/amd64 passed go test ./... and 36 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with statement coverage of 97.4% queue, 69.7% cmd/workflow and 64.6% cmd/recovery. cmd/demo has no tests. go vet ./... passed. Reproduce the four focused cases and stress run with
+
+    go test -v -count=1 -run '^TestSnapshotCompat' ./queue
+    go test -race -shuffle=on -count=100 -run '^TestSnapshotCompat' ./queue
