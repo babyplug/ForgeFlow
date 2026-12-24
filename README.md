@@ -52,3 +52,32 @@ writes. Workers sharing this queue must be trusted goroutines in one process.
 Run the focused recovery checks with
 
     go test -race -v -run 'Test(Heartbeat|Lease|InvalidLease)' ./queue
+
+## Recovery demo and failure tests
+
+Run from the directory containing go.mod with Go 1.22 or newer. The race
+detector also requires cgo and a supported C compiler.
+
+    go run ./cmd/recovery
+    go test ./...
+    go test -race -count=10 -cover ./...
+    go test -race -count=50 -shuffle=on -run TestMixed ./queue
+    go vet ./...
+
+Expected demo trace
+
+    alpha token=1 heartbeat committed, exited before Finish
+    beta token=2 recovered invoice-42 (interrupted)
+    alpha replay rejected (ErrStale)
+    invoice-42 done after reopen
+
+The demo creates a temporary directory. A child writes the snapshot, sends
+its claim to the parent and deliberately exits with code 42. The parent
+waits for exit before opening the file. It replays the old acknowledgement
+and checks the final state after reopening. The parent exits successfully
+only if recovery and fencing work. The temporary directory is removed.
+
+Live contention tests use goroutines sharing one Queue and a fake clock.
+The restart test uses sequential process ownership. Neither scenario tests
+concurrent file owners, power loss, distributed durability or exactly-once
+external effects. An interrupted handler can already have written downstream.
