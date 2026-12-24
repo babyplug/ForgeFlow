@@ -35,10 +35,13 @@ type Request struct {
 
 type Job struct {
 	Request
-	State     State
-	Attempt   int
-	ReadyAt   time.Time
-	LastError string
+	State      State
+	Attempt    int
+	ReadyAt    time.Time
+	LastError  string
+	Worker     string
+	Token      int // Per-job fencing token, equal to the last attempt number.
+	LeaseUntil time.Time
 }
 
 type Queue struct {
@@ -55,6 +58,15 @@ func (r Request) valid() bool {
 func (j Job) valid() bool {
 	if !j.Request.valid() || j.Attempt < 0 || j.Attempt > j.MaxAttempts {
 		return false
+	}
+	// Legacy snapshots have no lease metadata.
+	if j.Token != 0 && j.Token != j.Attempt {
+		return false
+	}
+	if j.Worker != "" || !j.LeaseUntil.IsZero() || (j.State == Running && j.Token != 0) {
+		if j.State != Running || j.Worker == "" || j.LeaseUntil.IsZero() || j.Token == 0 {
+			return false
+		}
 	}
 	switch j.State {
 	case Pending:
@@ -168,9 +180,20 @@ func (q *Queue) Enqueue(r Request) error {
 
 // Claim picks the earliest ready job. Insertion order breaks ties.
 func (q *Queue) Claim() (Job, error) {
+	return q.ClaimFor("default", 30*time.Second)
+}
+
+// ClaimFor recovers expired jobs before selecting a new attempt.
+func (q *Queue) ClaimFor(worker string, ttl time.Duration) (Job, error) {
+	if worker == "" || !utf8.ValidString(worker) || ttl <= 0 {
+		return Job{}, ErrLease
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := q.now()
+	if _, err := q.recoverExpired(now); err != nil {
+		return Job{}, err
+	}
 	best := -1
 	for i, j := range q.jobs {
 		if j.State == Pending && !j.ReadyAt.After(now) && (best < 0 || j.ReadyAt.Before(q.jobs[best].ReadyAt)) {
@@ -182,6 +205,9 @@ func (q *Queue) Claim() (Job, error) {
 	}
 	j := q.jobs[best]
 	j.Attempt++
+	j.Token = j.Attempt
+	j.Worker = worker
+	j.LeaseUntil = now.Add(ttl)
 	j.State = Running
 	if err := q.commit(best, j); err != nil {
 		return Job{}, err
@@ -190,6 +216,7 @@ func (q *Queue) Claim() (Job, error) {
 }
 
 func failed(j Job, msg string, at time.Time) Job {
+	j.clearLease()
 	j.LastError = msg
 	j.State = Pending
 	j.ReadyAt = at
@@ -200,7 +227,7 @@ func failed(j Job, msg string, at time.Time) Job {
 }
 
 // Finish acknowledges success with nil, or retries after delay on failure.
-// Only the ID and attempt of the supplied claim are trusted for matching.
+// The stored deadline governs validity even after renewal.
 func (q *Queue) Finish(claim Job, cause error, delay time.Duration) error {
 	if delay < 0 {
 		return errors.New("negative retry delay")
@@ -212,8 +239,9 @@ func (q *Queue) Finish(claim Job, cause error, delay time.Duration) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, j := range q.jobs {
-		if j.ID == claim.ID && j.State == Running && j.Attempt == claim.Attempt {
+		if j.active(claim, q.now()) {
 			if cause == nil {
+				j.clearLease()
 				j.State = Done
 				j.LastError = ""
 			} else {
