@@ -68,3 +68,13 @@ Go 1.24.4 linux/amd64 passed go test ./... and 36 top-level tests in a fresh run
 
     go test -v -count=1 -run '^TestSnapshotCompat' ./queue
     go test -race -shuffle=on -count=100 -run '^TestSnapshotCompat' ./queue
+
+## F03 · Graceful worker shutdown · 24 Dec 2026
+
+Parent [PR #6](https://github.com/babyplug/ForgeFlow/pull/6) at 8dcfdc12d4261165195c2027e7301f401f5a2236.
+
+StartWorker separates intake cancellation from handler cancellation. Shutdown drains with heartbeats until the caller's deadline. Parent cancellation or drain timeout stops renewal and leaves an unacknowledged claim for expiry or restart. The worker alone records handler results. Existing public queue methods and snapshot formats are unchanged. See README.md for the API and go run ./cmd/shutdown for both paths.
+
+Go 1.24.4 linux/amd64 passed go test ./... and 47 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with 96.2% queue, 77.8% cmd/shutdown, 69.7% cmd/workflow and 64.6% cmd/recovery statement coverage. cmd/demo has no tests. All ten focused tests passed go test -race -count=100 -shuffle=on -run '^TestWorker' ./queue. go vet ./... passed. The shutdown demo drained the first job without taking the next, then demonstrated timeout, token 2 after restart, stale acknowledgement rejection and two completed jobs.
+
+Tests use channel barriers, controlled ticks and queue time to cover idle stop, claim races, draining four workers, workflow gating, retries, late success, lease loss, restart and abort during heartbeat or Finish. The runnable demo uses a real timeout. A timed-out caller must account for already-admitted I/O and handlers that ignore cancellation. Wait joins only the consumer loop. External effects can repeat. Retain one process per snapshot.
