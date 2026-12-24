@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -20,11 +21,18 @@ func (j Job) active(c Job, now time.Time) bool {
 // Heartbeat extends an active lease to at least now+ttl. The original
 // claim remains usable. A late heartbeat cannot resurrect an expired job.
 func (q *Queue) Heartbeat(c Job, ttl time.Duration) (time.Time, error) {
+	return q.heartbeat(context.Background(), c, ttl)
+}
+
+func (q *Queue) heartbeat(ctx context.Context, c Job, ttl time.Duration) (time.Time, error) {
 	if ttl <= 0 {
 		return time.Time{}, ErrLease
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if err := context.Cause(ctx); err != nil {
+		return time.Time{}, err
+	}
 	now := q.now()
 	for i, j := range q.jobs {
 		if !j.active(c, now) {
