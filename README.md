@@ -29,4 +29,3 @@ A restart treats an interrupted claim as failed. If attempts remain, it becomes 
 ## Boundaries
 
 A mutex serializes operations within one Queue. The file backend rewrites the full snapshot with a temporary file, file sync and POSIX rename. It has no cross-process locking, directory sync, pruning or live lease expiry. Use it for small local experiments. Store no secrets in payloads or errors. The snapshot is plaintext.
-# ForgeFlow
