@@ -37,10 +37,28 @@ type workflowGraph struct {
 	order   []int
 }
 
+// Recovery can immediately rewrite a snapshot. Reject data that encoding/json
+// would otherwise silently discard or replace before committing any changes.
+func decodeSnapshot(b []byte, dst any) error {
+	if !utf8.Valid(b) {
+		return errors.New("invalid UTF-8 in queue snapshot")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	// Decode reads one value. Preserve Unmarshal's rejection of trailing data.
+	if len(bytes.Trim(b[decoder.InputOffset():], " \t\r\n")) != 0 {
+		return errors.New("trailing data in queue snapshot")
+	}
+	return nil
+}
+
 func (q *Queue) decode(b []byte) error {
 	if bytes.HasPrefix(bytes.TrimSpace(b), []byte("{")) {
 		var s snapshot
-		if err := json.Unmarshal(b, &s); err != nil {
+		if err := decodeSnapshot(b, &s); err != nil {
 			return err
 		}
 		if len(s.Workflows) == 0 {
@@ -50,7 +68,7 @@ func (q *Queue) decode(b []byte) error {
 		q.graph.flows = s.Workflows
 		return nil
 	}
-	return json.Unmarshal(b, &q.jobs)
+	return decodeSnapshot(b, &q.jobs)
 }
 
 func (q *Queue) restoreGraph() error {
