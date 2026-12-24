@@ -199,3 +199,38 @@ The model is at least once within the retry budget. A late handler can
 still produce external effects. Deduplicate downstream by job ID and enforce
 the fencing token there. Use one process per snapshot. This lifecycle adds
 no inter-process coordination or power-loss guarantees.
+
+## Optional full-jitter backoff
+
+StartWorker keeps its fixed RetryDelay, including zero for immediate retry.
+Finish still uses its explicit delay. To opt in for one worker, leave
+RetryDelay at zero and supply a separate policy.
+
+    policy := queue.FullJitter{Base: 250*time.Millisecond, Cap: 5*time.Second}
+    worker, err := q.StartWorkerWithBackoff(parent, queue.WorkerOptions{
+        Name: "alpha", TTL: 30*time.Second, PollInterval: 100*time.Millisecond,
+    }, policy, handle)
+
+On a retryable handler error at attempt k (starting at 1), the upper bound
+is min(Cap, Base × 2^(k−1)). The example's first three windows end at
+250 ms, 500 ms and 1 s. Delay(k) selects an integer nanosecond uniformly
+from zero through the upper bound, inclusive. Base must be positive and
+no greater than Cap. The cap check precedes multiplication. Success and
+the last failed attempt skip the draw. A final failure goes directly to dead.
+
+By default the generator is math/rand/v2.Uint64N. For tests supply Uint64N
+returning a value in [0,n). It runs outside the lock and must return promptly
+and be safe for concurrent use if shared. An out-of-range result stops the
+worker, leaving the unacknowledged claim for normal recovery. A late result
+cannot bypass cancellation or fencing.
+
+The snapshot stores the committed ReadyAt, not the policy or RNG. Reopening
+does not resample the pending delay. Configure each worker again on startup.
+The worker handling a later attempt chooses its policy. Eligibility is not
+an exact start time because workers poll. Restart and lease expiry retain
+their existing interrupted-attempt rules.
+
+Run the deterministic midpoint example and the focused checks with
+
+    go test -v -count=1 -run '^ExampleFullJitter_Delay$' ./queue
+    go test -race -count=100 -shuffle=on -run 'FullJitter|Backoff|TestWorkerDrainFailure|TestScheduling' ./queue
