@@ -39,3 +39,13 @@ Run go run ./cmd/workflow for five completions or go run ./cmd/workflow -fail fo
 Go 1.24.4 linux/amd64 passed go test ./... and 30 top-level tests in a fresh run, up from 20. go test -race -cover -count=10 ./... passed with 97.3% queue, 69.7% cmd/workflow and 64.6% cmd/recovery statement coverage. cmd/demo has no automated tests. go test -race -count=50 -shuffle=on -run TestConcurrentJoin ./queue and go vet ./... passed. Both workflow modes, the retry demo and the subprocess recovery demo passed.
 
 Tests include reverse declaration order, concurrent submission and join, failure propagation, write rollback, corrupt graph rejection, restart during backoff and lease expiry with fencing. The terminal demo prints snapshots of an in-memory run. File-backed workflows require exclusive process ownership and the new reader. No shared-file concurrency or distributed durability claim.
+
+## F01 · Concurrent enqueue and idempotency · 24 Dec 2026
+
+Parent [PR #4](https://github.com/babyplug/ForgeFlow/pull/4) at a6d9f435f00f9b59c485e3e2417be1aa14c6bd2f. Added queue/enqueue_test.go and contract documentation. No production code or API changes.
+
+Thirty-two producers wait at a common gate without sleeps. All identical requests succeed. With two payloads or two retry budgets, 16 calls matching the persisted winner succeed and the other 16 return ErrConflict. The test reopens the snapshot, checks replay and conflict behavior, requires one job and one initial claim, then verifies persisted completion. A separate fake-clock test covers concurrent replays after heartbeat and during backoff, restart, retry and stale claim fencing.
+
+Go 1.24.4 linux/amd64 passed go test ./... and 32 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with statement coverage of 97.3% queue, 69.7% cmd/workflow and 64.6% cmd/recovery. cmd/demo has no tests. go test -race -shuffle=on -count=100 -run '^TestConcurrentEnqueue' ./queue and go vet ./... passed.
+
+One Queue owns the file at a time. Reopen checks committed state, not power-loss durability or concurrent process access.
