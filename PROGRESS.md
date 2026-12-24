@@ -88,3 +88,13 @@ The existing dashboard already supplied BlockedBy and FailedAncestor. Only the t
 TestDiamondDashboard compares the rendered D row with actual claims for A → B,C → D. It checks reverse input order, B completed while C runs, C retry and exhaustion, successful release of D, and hidden payloads. TestRenderTransitiveFailure checks indirect failure and stable sorting without mutating the input. The CLI shows point-in-time snapshots and one failure source per row.
 
 Go 1.24.4 linux/amd64 passed go test ./... and 49 top-level tests in a fresh run. go test -race -cover -count=10 ./... passed with statement coverage of 76.2% cmd/workflow, 96.2% queue, 77.8% cmd/shutdown and 64.6% cmd/recovery. cmd/demo has no tests. go test -race -shuffle=on -count=100 ./cmd/workflow and go vet ./... passed. Both go run ./cmd/workflow and go run ./cmd/workflow -fail passed. The latter showed notify waiting on publish, then blocked by the terminal checks failure.
+
+## F05 · Opt-in capped exponential backoff with full jitter · 25 Dec 2026
+
+Parent [PR #8](https://github.com/babyplug/ForgeFlow/pull/8) at b3a4c9dc6778039c25c4c5e566cc54f41992910d.
+
+Added FullJitter.Delay and StartWorkerWithBackoff. No external dependency, snapshot change or change to Finish, WorkerOptions, fixed-delay defaults, scheduler, lease recovery or fencing. README.md documents the one-based window, inclusive range, injected generator and worker configuration.
+
+Tests exercise both endpoints, midpoint, maximum duration and attempt, invalid policies and samples, zero delay, persisted deadlines across two reopens per retry, exact eligibility, exhaustion without an extra draw, recovery and reassignment during a draw. Only ReadyAt persists. The policy is local to each worker. The generator must return promptly. Single-process snapshot ownership still applies.
+
+Go 1.24.4 linux/amd64 passed go test ./... and a fresh run of 55 top-level tests plus one executable example. go test -race -cover -count=10 ./... passed with 96.3% queue, 77.8% cmd/shutdown, 76.2% cmd/workflow and 64.6% cmd/recovery statement coverage. cmd/demo has no tests. go test -race -count=100 -shuffle=on -run 'FullJitter|Backoff|TestWorkerDrainFailure|TestScheduling' ./queue and go vet ./... passed. The deterministic example, go run ./cmd/demo and go run ./cmd/shutdown passed.
