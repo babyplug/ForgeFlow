@@ -45,10 +45,11 @@ type Job struct {
 }
 
 type Queue struct {
-	mu   sync.Mutex
-	path string
-	jobs []Job
-	now  func() time.Time
+	mu    sync.Mutex
+	path  string
+	jobs  []Job
+	now   func() time.Time
+	graph workflowGraph
 }
 
 func (r Request) valid() bool {
@@ -94,7 +95,7 @@ func Open(path string) (*Queue, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(b, &q.jobs); err != nil {
+	if err = q.decode(b); err != nil {
 		return nil, err
 	}
 	if q.jobs == nil {
@@ -112,6 +113,9 @@ func Open(path string) (*Queue, error) {
 			dirty = true
 		}
 	}
+	if err = q.restoreGraph(); err != nil {
+		return nil, err
+	}
 	if dirty {
 		if err = q.save(q.jobs); err != nil {
 			return nil, err
@@ -122,6 +126,10 @@ func Open(path string) (*Queue, error) {
 
 // save writes beside the destination so rename is atomic on POSIX filesystems.
 func (q *Queue) save(jobs []Job) error {
+	return q.saveWith(jobs, q.graph.flows)
+}
+
+func (q *Queue) saveWith(jobs []Job, flows map[string][]Node) error {
 	if q.path == "" {
 		return nil
 	}
@@ -130,7 +138,11 @@ func (q *Queue) save(jobs []Job) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(jobs)
+	var data any = jobs
+	if len(flows) > 0 {
+		data = snapshot{jobs, flows}
+	}
+	err = json.NewEncoder(f).Encode(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -169,7 +181,7 @@ func (q *Queue) Enqueue(r Request) error {
 	}
 	for _, j := range q.jobs {
 		if j.ID == r.ID {
-			if j.Request != r {
+			if j.Request != r || q.graph.owner[r.ID] != "" {
 				return ErrConflict
 			}
 			return nil
@@ -196,7 +208,7 @@ func (q *Queue) ClaimFor(worker string, ttl time.Duration) (Job, error) {
 	}
 	best := -1
 	for i, j := range q.jobs {
-		if j.State == Pending && !j.ReadyAt.After(now) && (best < 0 || j.ReadyAt.Before(q.jobs[best].ReadyAt)) {
+		if j.State == Pending && !j.ReadyAt.After(now) && q.ready(i) && (best < 0 || j.ReadyAt.Before(q.jobs[best].ReadyAt)) {
 			best = i
 		}
 	}
