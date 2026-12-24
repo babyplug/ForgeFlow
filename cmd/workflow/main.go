@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -25,9 +26,23 @@ func main() {
 
 func render(out io.Writer, title string, rows []queue.Status) error {
 	w := tabwriter.NewWriter(out, 0, 4, 3, ' ', 0)
-	fmt.Fprintf(w, "\nRelease / %s\nJOB\tSTATUS\tTRY\tWORKER\tTOKEN\tWAITING FOR\tFAILURE SOURCE\n", title)
+	fmt.Fprintf(w, "\nRelease / %s\nJOB\tSTATUS\tTRY\tWORKER\tTOKEN\tUNFINISHED\tFAILURE SOURCE\n", title)
 	for _, r := range rows {
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%d\t%s\t%s\n", r.ID, r.Phase, r.Attempt, r.Worker, r.Token, strings.Join(r.BlockedBy, ", "), r.FailedAncestor)
+		status := r.Phase
+		if status == "blocked" {
+			status = "blocked (waiting)"
+			if r.FailedAncestor != "" {
+				status = "blocked (upstream failure)"
+			}
+		}
+		// Submit sorts dependencies. Keep the display stable even for rows
+		// restored from a differently ordered snapshot, without mutating them.
+		ids := r.BlockedBy
+		if !slices.IsSorted(ids) {
+			ids = slices.Clone(ids)
+			slices.Sort(ids)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%d\t%s\t%s\n", r.ID, status, r.Attempt, r.Worker, r.Token, strings.Join(ids, ", "), r.FailedAncestor)
 	}
 	return w.Flush()
 }
