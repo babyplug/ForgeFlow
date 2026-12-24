@@ -2,6 +2,7 @@
 package queue
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -197,11 +198,18 @@ func (q *Queue) Claim() (Job, error) {
 
 // ClaimFor recovers expired jobs before selecting a new attempt.
 func (q *Queue) ClaimFor(worker string, ttl time.Duration) (Job, error) {
+	return q.claimFor(context.Background(), worker, ttl)
+}
+
+func (q *Queue) claimFor(ctx context.Context, worker string, ttl time.Duration) (Job, error) {
 	if worker == "" || !utf8.ValidString(worker) || ttl <= 0 {
 		return Job{}, ErrLease
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if err := context.Cause(ctx); err != nil {
+		return Job{}, err
+	}
 	now := q.now()
 	if _, err := q.recoverExpired(now); err != nil {
 		return Job{}, err
@@ -214,6 +222,9 @@ func (q *Queue) ClaimFor(worker string, ttl time.Duration) (Job, error) {
 	}
 	if best < 0 {
 		return Job{}, ErrEmpty
+	}
+	if err := context.Cause(ctx); err != nil {
+		return Job{}, err
 	}
 	j := q.jobs[best]
 	j.Attempt++
@@ -241,6 +252,10 @@ func failed(j Job, msg string, at time.Time) Job {
 // Finish acknowledges success with nil, or retries after delay on failure.
 // The stored deadline governs validity even after renewal.
 func (q *Queue) Finish(claim Job, cause error, delay time.Duration) error {
+	return q.finish(context.Background(), claim, cause, delay)
+}
+
+func (q *Queue) finish(ctx context.Context, claim Job, cause error, delay time.Duration) error {
 	if delay < 0 {
 		return errors.New("negative retry delay")
 	}
@@ -250,6 +265,9 @@ func (q *Queue) Finish(claim Job, cause error, delay time.Duration) error {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	for i, j := range q.jobs {
 		if j.active(claim, q.now()) {
 			if cause == nil {
